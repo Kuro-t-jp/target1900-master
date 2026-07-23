@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<title>ターゲット1900 マスター</title>
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="ターゲット1900">
+<meta name="theme-color" content="#1560d4">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div id="app">
+  <!-- ===== Header ===== -->
+  <header id="header">
+    <div class="header-inner">
+      <div class="brand" id="nav-home-btn" title="ホームへ">
+        <span class="brand-icon">🎯</span>
+        <span class="brand-name">ターゲット1900<span class="brand-sub">マスター</span></span>
+      </div>
+      <div class="header-stats">
+        <div class="hstat" id="hstat-streak" title="連続学習日数">🔥 <b id="streak-num">0</b></div>
+        <div class="hstat" title="レベル">⭐ Lv.<b id="level-num">1</b></div>
+        <div class="hstat xp-wrap" title="XP">
+          <div class="xp-bar"><div class="xp-fill" id="xp-fill"></div></div>
+          <span class="xp-text" id="xp-text">0 XP</span>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <!-- ===== Main ===== -->
+  <main id="main"></main>
+
+  <!-- ===== Bottom nav ===== -->
+  <nav id="bottomnav">
+    <button data-view="home" class="nav-btn active"><span>🏠</span>ホーム</button>
+    <button data-view="learn" class="nav-btn"><span>📖</span>学習</button>
+    <button data-view="quiz" class="nav-btn"><span>⚔️</span>クイズ</button>
+    <button data-view="review" class="nav-btn"><span>🔁</span>復習</button>
+    <button data-view="stats" class="nav-btn"><span>📊</span>記録</button>
+  </nav>
+
+  <!-- toast / confetti layers -->
+  <div id="toast-layer"></div>
+  <canvas id="confetti-canvas"></canvas>
+</div>
+<script src="app.js"></script>
+</body>
+</html>
