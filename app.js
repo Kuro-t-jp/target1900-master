@@ -52,6 +52,7 @@ let S = {                   // 永続化する状態
   quizRange: 'all',
   voiceName: null,
   muteVoice: false,
+  onboarded: false,
 };
 
 function save() { localStorage.setItem(LS_KEY, JSON.stringify(S)); }
@@ -291,18 +292,60 @@ const weakWords = () => WORDS.filter(w => {
   return r && r.ng >= 2 && r.ng > r.ok;
 });
 
-// ---------- ビュー管理 ----------
+// ---------- ビュー管理（画面スタック + ブラウザ戻る対応） ----------
 const $main = () => document.getElementById('main');
-let currentView = 'home';
+const ROOT_VIEWS = {
+  home: viewHome, learn: viewLearnMenu, quiz: viewQuizMenu,
+  review: viewReview, stats: viewStats,
+};
+let screenStack = [];       // [{key, tab, render}]
 
-function nav(view, arg) {
-  currentView = view;
+const currentScreen = () => screenStack[screenStack.length - 1];
+const currentKey = () => (currentScreen() ? currentScreen().key : '');
+
+function renderScreen() {
+  const scr = currentScreen();
+  if (!scr) return;
   document.querySelectorAll('.nav-btn').forEach(b =>
-    b.classList.toggle('active', b.dataset.view === view));
+    b.classList.toggle('active', b.dataset.view === scr.tab));
+  const back = document.getElementById('back-btn');
+  if (back) back.hidden = screenStack.length <= 1;
   window.scrollTo(0, 0);
-  const views = { home: viewHome, learn: viewLearnMenu, quiz: viewQuizMenu, review: viewReview, stats: viewStats };
-  (views[view] || viewHome)(arg);
+  scr.render();
 }
+
+/** ルート（タブ）へ移動。スタックをリセットする */
+function nav(view) {
+  const render = ROOT_VIEWS[view] || viewHome;
+  screenStack = [{ key: view, tab: view, render }];
+  history.replaceState({ depth: 1 }, '');
+  renderScreen();
+}
+
+/** 下位画面へ進む（戻るボタン・ブラウザ戻るで1つ前に戻れる） */
+function pushScreen(key, render) {
+  const tab = currentScreen() ? currentScreen().tab : 'home';
+  screenStack.push({ key, tab, render });
+  history.pushState({ depth: screenStack.length }, '');
+  renderScreen();
+}
+
+/** 同じ階層で画面を差し替える（カード送り・結果画面など） */
+function replaceScreen(key, render) {
+  const tab = currentScreen() ? currentScreen().tab : 'home';
+  screenStack[Math.max(0, screenStack.length - 1)] = { key, tab, render };
+  renderScreen();
+}
+
+function goBack() {
+  if (screenStack.length > 1) history.back();
+  else nav('home');
+}
+
+window.addEventListener('popstate', () => {
+  if (screenStack.length > 1) screenStack.pop();
+  renderScreen();
+});
 
 function renderHeader() {
   document.getElementById('streak-num').textContent = S.streak;
@@ -426,6 +469,7 @@ function renderSectionMap() {
 
 // ---------- 学習（フラッシュカード） ----------
 let learnQueue = [], learnIdx = 0, learnTitle = '';
+let learnGraded = new Set();   // 評価済みカードの位置（戻って再評価してもXP二重取得しない）
 
 function viewLearnMenu() {
   const secs = Math.ceil(WORDS.length / SEC_SIZE);
@@ -461,22 +505,72 @@ function startLearn(words, title) {
   learnQueue = words.slice();
   learnIdx = 0;
   learnTitle = title;
+  learnGraded = new Set();
+  pushScreen('learn-session', renderLearnCard);
+}
+
+function flipCard() {
+  const fc = document.getElementById('fc');
+  if (!fc || fc.classList.contains('flipped')) return;
+  fc.classList.add('flipped');
+  const w = learnQueue[learnIdx];
+  document.getElementById('grade-area').innerHTML = `
+    <div class="grade-row">
+      <button class="grade-btn g-again" data-g="0"><span class="kbd-num">1</span>もう一度<small>すぐ再挑戦</small></button>
+      <button class="grade-btn g-hard" data-g="1"><span class="kbd-num">2</span>むずかしい<small>明日また</small></button>
+      <button class="grade-btn g-good" data-g="2"><span class="kbd-num">3</span>OK<small>数日後</small></button>
+      <button class="grade-btn g-easy" data-g="3"><span class="kbd-num">4</span>余裕<small>ずっと先</small></button>
+    </div>`;
+  document.querySelectorAll('.grade-btn').forEach(b => b.onclick = e => {
+    e.stopPropagation();
+    gradeCurrent(+b.dataset.g);
+  });
+  const flipBtn = document.getElementById('flip-card');
+  if (flipBtn) flipBtn.disabled = true;
+  return w;
+}
+
+function gradeCurrent(g) {
+  const w = learnQueue[learnIdx];
+  if (!w) return;
+  gradeWord(w.n, g);
+  // 戻って再評価した場合はXP・学習数を二重加算しない
+  if (!learnGraded.has(learnIdx)) {
+    learnGraded.add(learnIdx);
+    dayRec().learned++;
+    touchStreak();
+    addXP(g >= 2 ? 6 : 3);
+    if (g === 0) learnQueue.push(w);   // もう一度: 後ろに回す
+  }
+  checkBadges();
+  (g >= 2 ? sndOK : sndNG)();
+  learnIdx++;
+  renderLearnCard();
+}
+
+function moveCard(delta) {
+  const next = learnIdx + delta;
+  if (next < 0) return toast('最初のカードです');
+  if (next > learnQueue.length) return;
+  learnIdx = next;
   renderLearnCard();
 }
 
 function renderLearnCard() {
-  if (learnIdx >= learnQueue.length) return renderLearnDone();
+  if (learnIdx >= learnQueue.length) return replaceScreen('learn-done', renderLearnDone);
   const w = learnQueue[learnIdx];
+  const done = learnGraded.size;
+  window.scrollTo(0, 0);
   $main().innerHTML = `
     <div class="learn-top">
-      <span class="prog-text">${learnTitle}</span>
-      <div class="thin-bar"><i style="width:${(learnIdx / learnQueue.length * 100)}%"></i></div>
+      <span class="prog-text">${esc(learnTitle)}</span>
+      <div class="thin-bar"><i style="width:${(done / learnQueue.length * 100)}%"></i></div>
       <span class="prog-text">${learnIdx + 1} / ${learnQueue.length}</span>
     </div>
     <div class="flashcard" id="fc">
       <div class="fc-inner">
         <div class="fc-face fc-front">
-          <span class="fc-num">No.${w.n}</span>
+          <span class="fc-num">No.${w.n}${learnGraded.has(learnIdx) ? ' <span class="done-chip">評価済み</span>' : ''}</span>
           <button class="fc-audio" id="audio-f" title="発音を聞く">🔊</button>
           <div class="fc-word">${esc(w.w)}</div>
           <div class="fc-hint">タップして意味を表示</div>
@@ -492,33 +586,18 @@ function renderLearnCard() {
       </div>
     </div>
     <div id="grade-area"><div class="tap-note">カードをタップ 👆</div></div>
+    <div class="session-nav">
+      <button class="nav-mini" id="prev-card" ${learnIdx === 0 ? 'disabled' : ''}>‹ 前の単語</button>
+      <button class="nav-mini primary" id="flip-card">意味を見る</button>
+      <button class="nav-mini" id="skip-card">スキップ ›</button>
+    </div>
+    <div class="kbd-hint">Space 意味を見る ・ 1〜4 評価 ・ ← → 移動 ・ Esc 学習をやめる</div>
   `;
   const fc = document.getElementById('fc');
-  fc.onclick = () => {
-    if (!fc.classList.contains('flipped')) {
-      fc.classList.add('flipped');
-      document.getElementById('grade-area').innerHTML = `
-        <div class="grade-row">
-          <button class="grade-btn g-again" data-g="0">もう一度<small>すぐ再挑戦</small></button>
-          <button class="grade-btn g-hard" data-g="1">むずかしい<small>明日また</small></button>
-          <button class="grade-btn g-good" data-g="2">OK<small>数日後</small></button>
-          <button class="grade-btn g-easy" data-g="3">余裕<small>ずっと先</small></button>
-        </div>`;
-      document.querySelectorAll('.grade-btn').forEach(b => b.onclick = e => {
-        e.stopPropagation();
-        const g = +b.dataset.g;
-        gradeWord(w.n, g);
-        dayRec().learned++;
-        touchStreak();
-        addXP(g >= 2 ? 6 : 3);
-        if (g === 0) learnQueue.push(w); // もう一度: 後ろに回す
-        learnIdx++;
-        checkBadges();
-        (g >= 2 ? sndOK : sndNG)();
-        renderLearnCard();
-      });
-    }
-  };
+  fc.onclick = () => flipCard();
+  document.getElementById('flip-card').onclick = () => flipCard();
+  document.getElementById('prev-card').onclick = () => moveCard(-1);
+  document.getElementById('skip-card').onclick = () => moveCard(1);
   const au = e => { e.stopPropagation(); speak(w.w); };
   document.getElementById('audio-f').onclick = au;
   document.getElementById('audio-b').onclick = au;
@@ -534,19 +613,26 @@ function renderLearnDone() {
       <h2>${learnTitle} 完了！</h2>
       <div class="result-sub">おつかれさま！継続は力なり 🔥</div>
       <div class="result-stats">
-        <div class="rs-box"><b>${learnQueue.length}</b><span>学習カード</span></div>
+        <div class="rs-box"><b>${learnGraded.size}</b><span>学習カード</span></div>
         <div class="rs-box"><b>${d.learned + d.quizzed}</b><span>今日の学習量</span></div>
         <div class="rs-box"><b>🔥${S.streak}</b><span>連続日数</span></div>
       </div>
       <button class="primary-btn" id="done-quiz">この勢いでクイズに挑戦 ⚔️</button>
+      <button class="ghost-btn" id="done-again">もう一度この範囲を復習 🔁</button>
       <button class="ghost-btn" id="done-home">ホームへ戻る</button>
     </div>`;
   document.getElementById('done-quiz').onclick = () => nav('quiz');
+  document.getElementById('done-again').onclick = () => {
+    learnIdx = 0; learnGraded = new Set();
+    replaceScreen('learn-session', renderLearnCard);
+  };
   document.getElementById('done-home').onclick = () => nav('home');
 }
 
 // ---------- クイズ ----------
-let Q = null; // {mode, words, idx, correct, combo, misses, answered}
+let Q = null;             // {mode, words, idx, correct, combo, misses, answered}
+let quizPick = null;      // 現在の設問の選択関数（キーボード操作用）
+let quizNext = null;      // 不正解時の「次へ」（キーボード操作用）
 
 function viewQuizMenu() {
   const secs = Math.ceil(WORDS.length / SEC_SIZE);
@@ -595,7 +681,8 @@ function startQuiz(mode, words, isWeak = false) {
   if (mode === 'cloze') words = words.filter(w => w.ex && w.ex.toLowerCase().includes(w.w.slice(0, Math.max(3, w.w.length - 3)).toLowerCase()));
   if (words.length < 1) return toast('例文つきの単語が足りません');
   Q = { mode, words, idx: 0, correct: 0, combo: 0, misses: [], isWeak };
-  renderQuizQ();
+  if (currentKey() === 'quiz-session') replaceScreen('quiz-session', renderQuizQ);
+  else pushScreen('quiz-session', renderQuizQ);
 }
 
 function choicesFor(w, mode) {
@@ -613,26 +700,32 @@ function shortMeaning(m) {
   return s.trim() || m;
 }
 
+const choiceHtml = (choices, render, mono) =>
+  `<div class="choices">${choices.map((c, i) =>
+    `<button class="choice-btn" data-i="${i}"${mono ? ' style="font-family:\'SF Mono\',Menlo,monospace"' : ''}><span class="kbd-num">${i + 1}</span>${esc(render(c))}</button>`
+  ).join('')}</div>`;
+
 function renderQuizQ() {
-  if (!Q || Q.idx >= Q.words.length) return renderQuizDone();
+  if (!Q || Q.idx >= Q.words.length) return replaceScreen('quiz-done', renderQuizDone);
   const w = Q.words[Q.idx];
   const mode = Q.mode;
   let qHtml = '', choices = null;
+  window.scrollTo(0, 0);
 
   if (mode === 'en2ja') {
     choices = choicesFor(w, mode);
     qHtml = `<div class="q-question"><div class="q-word">${esc(w.w)}</div><div class="muted">この単語の意味は？</div></div>
-      <div class="choices">${choices.map((c, i) => `<button class="choice-btn" data-i="${i}">${esc(shortMeaning(c.m))}</button>`).join('')}</div>`;
+      ${choiceHtml(choices, c => shortMeaning(c.m), false)}`;
   } else if (mode === 'ja2en') {
     choices = choicesFor(w, mode);
     qHtml = `<div class="q-question"><div class="q-meaning-big">${esc(shortMeaning(w.m))}</div><div class="muted">この意味の単語は？</div></div>
-      <div class="choices">${choices.map((c, i) => `<button class="choice-btn" data-i="${i}" style="font-family:'SF Mono',Menlo,monospace">${esc(c.w)}</button>`).join('')}</div>`;
+      ${choiceHtml(choices, c => c.w, true)}`;
   } else if (mode === 'cloze') {
     choices = choicesFor(w, mode);
     const rx = new RegExp('\\b' + escapeRx(w.w.slice(0, Math.max(3, w.w.length - 3))) + '[a-z]*\\b', 'i');
     const sentence = w.ex.replace(rx, '<span class="blank">？？？</span>');
     qHtml = `<div class="q-sentence">${sentence}<div class="q-sentence-ja">${esc(w.tr || '')}</div></div>
-      <div class="choices">${choices.map((c, i) => `<button class="choice-btn" data-i="${i}" style="font-family:'SF Mono',Menlo,monospace">${esc(c.w)}</button>`).join('')}</div>`;
+      ${choiceHtml(choices, c => c.w, true)}`;
   } else { // type
     qHtml = `<div class="q-question"><div class="q-meaning-big">${esc(shortMeaning(w.m))}</div><div class="muted">スペルを入力（最初の文字: <b>${esc(w.w[0])}</b> / ${w.w.length}文字）</div></div>
       <input class="type-input" id="type-in" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="ここに入力...">
@@ -647,20 +740,29 @@ function renderQuizQ() {
       ${Q.combo >= 2 ? `<span class="combo-tag">🔥 ${Q.combo} COMBO</span>` : ''}
       <span class="prog-text">✅ ${Q.correct}</span>
     </div>
-    <div class="card">${qHtml}<div class="q-feedback" id="q-fb"></div></div>`;
+    <div class="thin-bar" style="margin:0 0 12px;"><i style="width:${Q.idx / Q.words.length * 100}%"></i></div>
+    <div class="card">${qHtml}<div class="q-feedback" id="q-fb"></div></div>
+    <div class="session-nav">
+      <button class="nav-mini" id="quiz-quit">‹ クイズをやめる</button>
+    </div>
+    <div class="kbd-hint">${choices ? '1〜4 で解答 ・ Enter 次へ ・ ' : 'Enter 答え合わせ ・ '}Esc やめる</div>`;
+  document.getElementById('quiz-quit').onclick = () => goBack();
 
   if (choices) {
-    document.querySelectorAll('.choice-btn').forEach(b => b.onclick = () => {
-      const picked = choices[+b.dataset.i];
-      const ok = picked.n === w.n;
-      document.querySelectorAll('.choice-btn').forEach((x, i) => {
+    quizPick = i => {
+      const b = document.querySelector(`.choice-btn[data-i="${i}"]`);
+      if (!b || b.disabled) return;
+      const ok = choices[i].n === w.n;
+      document.querySelectorAll('.choice-btn').forEach((x, j) => {
         x.disabled = true;
-        if (choices[i].n === w.n) x.classList.add('correct');
+        if (choices[j].n === w.n) x.classList.add('correct');
         else if (x === b && !ok) x.classList.add('wrong');
       });
       afterAnswer(w, ok);
-    });
+    };
+    document.querySelectorAll('.choice-btn').forEach(b => b.onclick = () => quizPick(+b.dataset.i));
   } else {
+    quizPick = null;
     const input = document.getElementById('type-in');
     input.focus();
     const submit = () => {
@@ -709,6 +811,7 @@ function afterAnswer(w, ok) {
   touchStreak();
   checkBadges();
 
+  quizPick = null;
   const fb = document.getElementById('q-fb');
   if (ok) {
     if (fb) {
@@ -716,7 +819,8 @@ function afterAnswer(w, ok) {
       fb.innerHTML = ['ナイス！ ✨', '正解！ 🎯', 'その調子！ 🔥', 'すばらしい！ 💮'][Math.floor(Math.random() * 4)];
     }
     speak(w.w);
-    setTimeout(renderQuizQ, 900);
+    quizNext = renderQuizQ;          // Enterで即次へ
+    setTimeout(() => { if (quizNext === renderQuizQ) { quizNext = null; renderQuizQ(); } }, 900);
     return;
   }
   // 不正解: 解説をゆっくり読めるように「次へ」ボタンで進む
@@ -729,11 +833,12 @@ function afterAnswer(w, ok) {
       <div class="qe-word">${esc(w.w)} <button class="fc-audio" id="qe-audio" title="発音を聞く" style="position:static;font-size:1.05rem;">🔊</button></div>
       <div class="qe-meaning">${esc(w.m || '')}</div>
       ${w.ex ? `<div class="qe-example"><div class="en">${esc(w.ex)}</div><div class="jaa">${esc(w.tr || '')}</div></div>` : ''}
-      <button class="q-next-btn" id="q-next">次へ ▶</button>`;
+      <button class="q-next-btn" id="q-next">次へ ▶ <small>(Enter)</small></button>`;
     fb.after(exp);
     const nextBtn = document.getElementById('q-next');
     nextBtn.focus();
-    nextBtn.onclick = () => renderQuizQ();
+    quizNext = () => { quizNext = null; renderQuizQ(); };
+    nextBtn.onclick = () => quizNext && quizNext();
     document.getElementById('qe-audio').onclick = () => speak(w.w);
   } else {
     setTimeout(renderQuizQ, 2000);
@@ -847,18 +952,124 @@ function viewStats() {
         </span>
       </div>
       <div class="setrow"><span>読み上げをオフにする</span><input type="checkbox" id="set-mute" ${S.muteVoice ? 'checked' : ''}></div>
+      <div class="setrow"><span>使い方をもう一度見る</span><button class="pill" id="tour-btn">📖 チュートリアル</button></div>
       <div class="setrow"><span>学習データをリセット</span><button class="pill" id="reset-btn" style="color:var(--red); border-color:var(--red)">リセット</button></div>
     </div>`;
   document.getElementById('set-goal').onchange = e => { S.dailyGoal = +e.target.value; save(); toast('目標を更新しました 🎯'); };
   document.getElementById('set-voice').onchange = e => { S.voiceName = e.target.value; save(); speak('improve'); };
   document.getElementById('voice-test').onclick = () => speak('This is the voice for your study.');
   document.getElementById('set-mute').onchange = e => { S.muteVoice = e.target.checked; save(); toast(S.muteVoice ? '読み上げをオフにしました 🔇' : '読み上げをオンにしました 🔊'); };
+  document.getElementById('tour-btn').onclick = () => showTour();
   document.getElementById('reset-btn').onclick = () => {
     if (confirm('本当に学習データをすべてリセットしますか？（元に戻せません）')) {
       localStorage.removeItem(LS_KEY);
       location.reload();
     }
   };
+}
+
+// ---------- 使い方ツアー（初回のみ自動表示） ----------
+const TOUR = [
+  {
+    emoji: '👋', title: 'ようこそ！',
+    body: '『英単語ターゲット1900』の <b>1893語</b> を、忘れにくい形で覚えるアプリです。<br>1日20語ずつでも、続ければ必ず身につきます。',
+    tips: ['所要時間の目安：1日10〜15分', '進捗はこの端末に自動保存されます'],
+  },
+  {
+    emoji: '📖', title: 'まずは「学習」',
+    body: 'カードをタップすると意味・例文が出ます。確認したら、<b>どのくらい覚えていたか</b>を4段階で選びましょう。',
+    tips: ['「もう一度」→ すぐまた出題', '「OK」→ 数日後に再登場', '正直に選ぶほど、復習が最適になります'],
+  },
+  {
+    emoji: '🔁', title: '復習はおまかせ',
+    body: '選んだ手ごたえに応じて、<b>忘れかけた頃に自動で出題</b>されます（忘却曲線）。<br>ホームの「今日の復習」をこなすだけでOK。',
+    tips: ['間違いが多い単語は「弱点」に自動で集まります'],
+  },
+  {
+    emoji: '⚔️', title: 'クイズで力だめし',
+    body: '4択（英→日／日→英）・例文穴埋め・スペル入力の4モード。<br>間違えた問題は<b>解説がじっくり読めます</b>（次へを押すまで消えません）。',
+    tips: ['範囲は Part・Section・学習済みから選べます'],
+  },
+  {
+    emoji: '🔥', title: '続ける仕掛け',
+    body: '学習するとXPが貯まってレベルアップ。<br><b>連続日数（ストリーク）</b>やバッジ、セクション制覇の王冠を集めましょう。',
+    tips: ['1日の目標は「記録」タブで変更できます'],
+  },
+  {
+    emoji: '💡', title: '便利な操作',
+    body: '左上の <b>‹戻る</b> でいつでも前の画面へ。パソコンならキーボードだけで進められます。',
+    tips: ['Space：意味を見る', '1〜4：評価・クイズ解答', '← →：前の単語・スキップ', 'Esc：戻る'],
+  },
+];
+let tourIdx = 0;
+
+function renderTour() {
+  const t = TOUR[tourIdx];
+  const last = tourIdx === TOUR.length - 1;
+  document.getElementById('onboard').innerHTML = `
+    <div class="ob-box" role="dialog" aria-modal="true">
+      <button class="ob-skip" id="ob-skip">スキップ</button>
+      <div class="ob-emoji">${t.emoji}</div>
+      <h2 class="ob-title">${t.title}</h2>
+      <p class="ob-body">${t.body}</p>
+      ${t.tips && t.tips.length ? `<ul class="ob-tips">${t.tips.map(x => `<li>${x}</li>`).join('')}</ul>` : ''}
+      <div class="ob-dots">${TOUR.map((_, i) => `<span class="${i === tourIdx ? 'on' : ''}"></span>`).join('')}</div>
+      <div class="ob-actions">
+        <button class="nav-mini" id="ob-prev" ${tourIdx === 0 ? 'disabled' : ''}>‹ 戻る</button>
+        <button class="nav-mini primary" id="ob-next">${last ? 'はじめる 🚀' : '次へ ›'}</button>
+      </div>
+    </div>`;
+  document.getElementById('ob-skip').onclick = closeTour;
+  document.getElementById('ob-prev').onclick = () => { if (tourIdx > 0) { tourIdx--; renderTour(); } };
+  document.getElementById('ob-next').onclick = () => {
+    if (last) { closeTour(); confetti(70); toast('さっそく始めましょう！ 🎯'); }
+    else { tourIdx++; renderTour(); }
+  };
+}
+
+function showTour() {
+  tourIdx = 0;
+  document.getElementById('onboard').hidden = false;
+  document.body.style.overflow = 'hidden';
+  renderTour();
+}
+
+function closeTour() {
+  document.getElementById('onboard').hidden = true;
+  document.body.style.overflow = '';
+  if (!S.onboarded) { S.onboarded = true; save(); }
+}
+
+const tourOpen = () => !document.getElementById('onboard').hidden;
+
+// ---------- キーボード操作 ----------
+function onKey(e) {
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  if (tourOpen()) {   // ツアー表示中は矢印・Enter・Escのみ受け付ける
+    if (e.key === 'Escape') { e.preventDefault(); closeTour(); }
+    else if (e.key === 'ArrowRight' || e.key === 'Enter' || e.key === ' ') { e.preventDefault(); document.getElementById('ob-next').click(); }
+    else if (e.key === 'ArrowLeft') { e.preventDefault(); document.getElementById('ob-prev').click(); }
+    return;
+  }
+  const t = e.target;
+  const typing = t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT');
+  if (typing) {
+    if (e.key === 'Escape') t.blur();
+    return;   // 入力欄では各自のハンドラに任せる
+  }
+  if (e.key === 'Escape') { e.preventDefault(); goBack(); return; }
+
+  const key = currentKey();
+  if (key === 'learn-session') {
+    const flipped = document.getElementById('fc') && document.getElementById('fc').classList.contains('flipped');
+    if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); flipped ? gradeCurrent(2) : flipCard(); }
+    else if (e.key >= '1' && e.key <= '4') { e.preventDefault(); if (flipped) gradeCurrent(+e.key - 1); else flipCard(); }
+    else if (e.key === 'ArrowLeft') { e.preventDefault(); moveCard(-1); }
+    else if (e.key === 'ArrowRight') { e.preventDefault(); moveCard(1); }
+  } else if (key === 'quiz-session') {
+    if (e.key === 'Enter' && quizNext) { e.preventDefault(); quizNext(); }
+    else if (e.key >= '1' && e.key <= '4' && quizPick) { e.preventDefault(); quizPick(+e.key - 1); }
+  }
 }
 
 // ---------- util ----------
@@ -892,6 +1103,9 @@ async function boot() {
   }
   document.querySelectorAll('.nav-btn').forEach(b => b.onclick = () => nav(b.dataset.view));
   document.getElementById('nav-home-btn').onclick = () => nav('home');
+  document.getElementById('back-btn').onclick = () => goBack();
+  document.addEventListener('keydown', onKey);
   nav('home');
+  if (!S.onboarded) showTour();   // 初回のみ使い方を案内
 }
 boot();

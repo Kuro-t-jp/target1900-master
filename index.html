@@ -15,6 +15,7 @@
   <!-- ===== Header ===== -->
   <header id="header">
     <div class="header-inner">
+      <button id="back-btn" class="back-btn" title="戻る（Esc）" hidden>‹<span>戻る</span></button>
       <div class="brand" id="nav-home-btn" title="ホームへ">
         <span class="brand-icon">🎯</span>
         <span class="brand-name">ターゲット1900<span class="brand-sub">マスター</span></span>
@@ -41,6 +42,9 @@
     <button data-view="review" class="nav-btn"><span>🔁</span>復習</button>
     <button data-view="stats" class="nav-btn"><span>📊</span>記録</button>
   </nav>
+
+  <!-- 使い方ツアー -->
+  <div id="onboard" class="onboard" hidden></div>
 
   <!-- toast / confetti layers -->
   <div id="toast-layer"></div>
